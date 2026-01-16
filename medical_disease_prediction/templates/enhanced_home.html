@@ -1,0 +1,2013 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>MediCheck - AI Symptom Checker</title>
+    <script src="https://cdn.tailwindcss.com"></script>
+    <script src="https://unpkg.com/lucide@latest"></script>
+    <script>
+        // Google Translate Integration - Simplified and Faster
+        let googleTranslateElementInitCalled = false;
+        let googleTranslateReady = false;
+
+        function googleTranslateElementInit() {
+            if (googleTranslateElementInitCalled) return;
+            googleTranslateElementInitCalled = true;
+            
+            try {
+                console.log('Initializing Google Translate...');
+                
+                if (typeof google !== 'undefined' && google.translate) {
+                    new google.translate.TranslateElement({
+                        pageLanguage: 'en',
+                        includedLanguages: 'en,es,fr,de,it,pt,ru,zh,ja,ko,ar,hi,ta,te,bn,ml,mr,gu',
+                        layout: google.translate.TranslateElement.InlineLayout.SIMPLE,
+                        autoDisplay: false
+                    }, 'google_translate_element');
+                    
+                    // Mark as ready immediately - we'll handle element detection in changeLanguage
+                    googleTranslateReady = true;
+                    console.log('Google Translate initialized');
+                    window.dispatchEvent(new CustomEvent('googleTranslateReady'));
+                } else {
+                    console.error('Google Translate API not available');
+                }
+            } catch (error) {
+                console.error('Error initializing Google Translate:', error);
+            }
+        }
+
+        function loadGoogleTranslate() {
+            if (document.getElementById('google_translate_script')) return;
+            
+            const script = document.createElement('script');
+            script.id = 'google_translate_script';
+            script.type = 'text/javascript';
+            script.src = 'https://translate.google.com/translate_a/element.js?cb=googleTranslateElementInit';
+            script.onerror = function() {
+                console.error('Failed to load Google Translate script');
+                showNotification('Translation Service', 'Translation service is temporarily unavailable. Please try again later.', 'error');
+            };
+            document.body.appendChild(script);
+        }
+
+        function waitForGoogleTranslateElement() {
+            return new Promise((resolve) => {
+                // Quick check first
+                const selectElement = document.querySelector('.goog-te-combo');
+                if (selectElement) {
+                    resolve(selectElement);
+                    return;
+                }
+                
+                // Wait for element with short timeout
+                let retries = 0;
+                const maxRetries = 25; // 5 seconds max
+                const checkInterval = setInterval(() => {
+                    const select = document.querySelector('.goog-te-combo');
+                    if (select) {
+                        clearInterval(checkInterval);
+                        resolve(select);
+                    } else {
+                        retries++;
+                        if (retries >= maxRetries) {
+                            clearInterval(checkInterval);
+                            resolve(null); // Return null instead of rejecting
+                        }
+                    }
+                }, 200);
+            });
+        }
+
+        function changeLanguage(langCode) {
+            return new Promise(async (resolve) => {
+                try {
+                    // Save language preference immediately
+                    localStorage.setItem('selectedLanguage', langCode);
+                    
+                    // Map language codes to Google Translate codes
+                    const langMap = {
+                        'en': 'en', 'es': 'es', 'fr': 'fr', 'de': 'de', 'it': 'it',
+                        'pt': 'pt', 'ru': 'ru', 'zh': 'zh-CN', 'ja': 'ja', 'ko': 'ko',
+                        'ar': 'ar', 'hi': 'hi', 'ta': 'ta', 'te': 'te', 'bn': 'bn',
+                        'ml': 'ml', 'mr': 'mr', 'gu': 'gu'
+                    };
+                    
+                    const googleLangCode = langMap[langCode] || langCode;
+                    
+                    // Method 1: Try select element first (if available quickly)
+                    const selectElement = document.querySelector('.goog-te-combo');
+                    if (selectElement && selectElement.options && selectElement.options.length > 0) {
+                        try {
+                            // Check if language exists in options
+                            const langExists = Array.from(selectElement.options).some(
+                                opt => opt.value === googleLangCode || opt.value === langCode
+                            );
+                            
+                            if (langExists) {
+                                // Set value
+                                selectElement.value = googleLangCode;
+                                
+                                // Trigger multiple events to ensure it works
+                                const changeEvent = new Event('change', { bubbles: true, cancelable: true });
+                                selectElement.dispatchEvent(changeEvent);
+                                
+                                // Also try input event
+                                const inputEvent = new Event('input', { bubbles: true });
+                                selectElement.dispatchEvent(inputEvent);
+                                
+                                // Try native onchange if available
+                                if (typeof selectElement.onchange === 'function') {
+                                    selectElement.onchange(changeEvent);
+                                }
+                                
+                                // Set cookie as backup
+                                document.cookie = `googtrans=/en/${googleLangCode}; path=/; max-age=31536000; SameSite=Lax`;
+                                
+                                console.log('Language changed via select element:', googleLangCode);
+                                
+                                // Wait a moment to see if translation applies
+                                setTimeout(() => {
+                                    resolve(langCode);
+                                }, 500);
+                                return;
+                            }
+                        } catch (e) {
+                            console.warn('Error using select element:', e);
+                        }
+                    }
+                    
+                    // Method 2: Use cookie method (most reliable - always works)
+                    try {
+                        // Set the Google Translate cookie
+                        document.cookie = `googtrans=/en/${googleLangCode}; path=/; max-age=31536000; SameSite=Lax`;
+                        
+                        // Also try to trigger via select element if it exists
+                        if (selectElement) {
+                            try {
+                                selectElement.value = googleLangCode;
+                                selectElement.dispatchEvent(new Event('change', { bubbles: true }));
+                            } catch (e) {
+                                // Ignore errors, cookie method will work
+                            }
+                        }
+                        
+                        console.log('Language changed via cookie method:', googleLangCode);
+                        
+                        // Reload page to apply translation immediately
+                        window.location.reload();
+                        return; // Don't resolve, page is reloading
+                        
+                    } catch (e) {
+                        console.error('Error with cookie method:', e);
+                    }
+                    
+                    // If all methods fail, still resolve (preference is saved)
+                    console.warn('Could not change language, but preference saved');
+                    resolve(langCode);
+                    
+                } catch (error) {
+                    console.error('Error in changeLanguage:', error);
+                    // Always resolve to prevent errors
+                    resolve(langCode);
+                }
+            });
+        }
+
+        function getSavedLanguage() {
+            // First check Google Translate cookie
+            const cookie = document.cookie.match(/googtrans=([^;]+)/);
+            if (cookie && cookie[1]) {
+                // Cookie format: /en/hi means translating from English to Hindi
+                const parts = cookie[1].split('/');
+                if (parts.length >= 3 && parts[2]) {
+                    const langCode = parts[2];
+                    // Map Google Translate codes back to our codes
+                    const reverseLangMap = {
+                        'en': 'en', 'es': 'es', 'fr': 'fr', 'de': 'de', 'it': 'it',
+                        'pt': 'pt', 'ru': 'ru', 'zh-CN': 'zh', 'ja': 'ja', 'ko': 'ko',
+                        'ar': 'ar', 'hi': 'hi', 'ta': 'ta', 'te': 'te', 'bn': 'bn',
+                        'ml': 'ml', 'mr': 'mr', 'gu': 'gu'
+                    };
+                    const mappedCode = reverseLangMap[langCode] || langCode;
+                    if (mappedCode !== 'en') {
+                        // Save to localStorage for consistency
+                        localStorage.setItem('selectedLanguage', mappedCode);
+                        return mappedCode;
+                    }
+                }
+            }
+            
+            // Fallback to localStorage
+            return localStorage.getItem('selectedLanguage') || 'en';
+        }
+
+        function initTranslation() {
+            loadGoogleTranslate();
+            
+            // Apply saved language using cookie method (faster and more reliable)
+            const savedLang = getSavedLanguage();
+            if (savedLang !== 'en') {
+                // Check if cookie is already set
+                const currentCookie = document.cookie.match(/googtrans=([^;]+)/);
+                const langMap = {
+                    'en': 'en', 'es': 'es', 'fr': 'fr', 'de': 'de', 'it': 'it',
+                    'pt': 'pt', 'ru': 'ru', 'zh': 'zh-CN', 'ja': 'ja', 'ko': 'ko',
+                    'ar': 'ar', 'hi': 'hi', 'ta': 'ta', 'te': 'te', 'bn': 'bn',
+                    'ml': 'ml', 'mr': 'mr', 'gu': 'gu'
+                };
+                const googleLangCode = langMap[savedLang] || savedLang;
+                const expectedCookie = `/en/${googleLangCode}`;
+                
+                if (!currentCookie || currentCookie[1] !== expectedCookie) {
+                    // Set cookie and wait a bit for Google Translate to initialize
+                    setTimeout(() => {
+                        document.cookie = `googtrans=${expectedCookie}; path=/; max-age=31536000`;
+                        // Try to trigger translation via select element if available
+                        waitForGoogleTranslateElement().then(selectElement => {
+                            if (selectElement) {
+                                selectElement.value = googleLangCode;
+                                selectElement.dispatchEvent(new Event('change', { bubbles: true }));
+                            }
+                        });
+                    }, 1000);
+                }
+            }
+        }
+
+        function hideGoogleTranslateWidget() {
+            const style = document.createElement('style');
+            style.id = 'google-translate-hide-styles';
+            style.innerHTML = `
+                /* Hide ALL Google Translate banners and UI elements */
+                .goog-te-banner-frame.skiptranslate,
+                .goog-te-banner-frame,
+                .skiptranslate,
+                iframe.goog-te-banner-frame,
+                iframe[src*="translate.googleapis.com"]:not([src*="element.js"]) {
+                    display: none !important;
+                    visibility: hidden !important;
+                    height: 0 !important;
+                    width: 0 !important;
+                    opacity: 0 !important;
+                    position: absolute !important;
+                    top: -9999px !important;
+                }
+                
+                /* Fix body positioning when banner is hidden */
+                body {
+                    top: 0px !important;
+                    position: relative !important;
+                }
+                
+                /* Hide Google Translate widget container */
+                #google_translate_element {
+                    display: none !important;
+                    visibility: hidden !important;
+                    height: 0 !important;
+                    width: 0 !important;
+                }
+                
+                /* Hide Google Translate gadget */
+                .goog-te-gadget {
+                    display: none !important;
+                    visibility: hidden !important;
+                }
+                
+                /* Hide any Google Translate select elements visually but keep functional */
+                .goog-te-combo {
+                    position: absolute !important;
+                    left: -9999px !important;
+                    opacity: 0 !important;
+                    pointer-events: auto !important;
+                }
+                
+                /* Hide Google Translate footer */
+                .goog-te-footer,
+                .goog-te-ftab,
+                .goog-te-ftab-link {
+                    display: none !important;
+                    visibility: hidden !important;
+                }
+                
+                /* Ensure no spacing from hidden elements */
+                .goog-te-banner-frame + * {
+                    margin-top: 0 !important;
+                }
+            `;
+            
+            // Remove existing style if present
+            const existingStyle = document.getElementById('google-translate-hide-styles');
+            if (existingStyle) {
+                existingStyle.remove();
+            }
+            
+            document.head.appendChild(style);
+            
+            // Also hide elements dynamically as they appear
+            const observer = new MutationObserver(function(mutations) {
+                mutations.forEach(function(mutation) {
+                    mutation.addedNodes.forEach(function(node) {
+                        if (node.nodeType === 1) { // Element node
+                            // Hide Google Translate banners
+                            if (node.classList && (
+                                node.classList.contains('goog-te-banner-frame') ||
+                                node.classList.contains('skiptranslate') ||
+                                node.id === 'google_translate_element'
+                            )) {
+                                node.style.display = 'none';
+                                node.style.visibility = 'hidden';
+                                node.style.height = '0';
+                                node.style.width = '0';
+                            }
+                            
+                            // Check for iframes
+                            if (node.tagName === 'IFRAME' && node.src && node.src.includes('translate.googleapis.com')) {
+                                if (!node.src.includes('element.js')) {
+                                    node.style.display = 'none';
+                                    node.style.visibility = 'hidden';
+                                    node.style.height = '0';
+                                    node.style.width = '0';
+                                }
+                            }
+                            
+                            // Check children
+                            const banners = node.querySelectorAll ? node.querySelectorAll('.goog-te-banner-frame, .skiptranslate, iframe[src*="translate.googleapis.com"]') : [];
+                            banners.forEach(function(banner) {
+                                if (!banner.src || !banner.src.includes('element.js')) {
+                                    banner.style.display = 'none';
+                                    banner.style.visibility = 'hidden';
+                                    banner.style.height = '0';
+                                    banner.style.width = '0';
+                                }
+                            });
+                        }
+                    });
+                });
+            });
+            
+            observer.observe(document.body, {
+                childList: true,
+                subtree: true
+            });
+            
+            // Also check immediately
+            setTimeout(() => {
+                document.querySelectorAll('.goog-te-banner-frame, .skiptranslate, iframe[src*="translate.googleapis.com"]').forEach(function(el) {
+                    if (!el.src || !el.src.includes('element.js')) {
+                        el.style.display = 'none';
+                        el.style.visibility = 'hidden';
+                        el.style.height = '0';
+                        el.style.width = '0';
+                    }
+                });
+            }, 100);
+        }
+
+        function createLanguageSelector() {
+            const languages = [
+                { code: 'en', name: 'English', flag: '🇬🇧' },
+                { code: 'es', name: 'Español', flag: '🇪🇸' },
+                { code: 'fr', name: 'Français', flag: '🇫🇷' },
+                { code: 'de', name: 'Deutsch', flag: '🇩🇪' },
+                { code: 'it', name: 'Italiano', flag: '🇮🇹' },
+                { code: 'pt', name: 'Português', flag: '🇵🇹' },
+                { code: 'ru', name: 'Русский', flag: '🇷🇺' },
+                { code: 'zh', name: '中文', flag: '🇨🇳' },
+                { code: 'ja', name: '日本語', flag: '🇯🇵' },
+                { code: 'ko', name: '한국어', flag: '🇰🇷' },
+                { code: 'ar', name: 'العربية', flag: '🇸🇦' },
+                { code: 'hi', name: 'हिन्दी', flag: '🇮🇳' },
+                { code: 'mr', name: 'मराठी', flag: '🇮🇳' },
+                { code: 'gu', name: 'ગુજરાતી', flag: '🇮🇳' },
+                { code: 'bn', name: 'বাংলা', flag: '🇮🇳' },
+                { code: 'ta', name: 'தமிழ்', flag: '🇮🇳' },
+                { code: 'te', name: 'తెలుగు', flag: '🇮🇳' },
+                { code: 'ml', name: 'മലയാളം', flag: '🇮🇳' }
+            ];
+            
+            // Get current language from localStorage
+            const currentLang = getSavedLanguage();
+            const currentLangData = languages.find(l => l.code === currentLang) || languages[0];
+            
+            return `
+                <div class="relative">
+                    <button onclick="toggleLanguageDropdown()" 
+                            id="languageButton"
+                            class="flex items-center space-x-2 px-4 py-2 bg-gradient-to-r from-purple-600 to-pink-600 text-white rounded-lg hover:from-purple-700 hover:to-pink-700 transition-all duration-300 shadow-lg hover:shadow-xl transform hover:scale-105">
+                        <span id="currentLanguageFlag" class="text-lg">${currentLangData.flag}</span>
+                        <span id="currentLanguageName" class="text-sm font-semibold">${currentLangData.name}</span>
+                        <i data-lucide="chevron-down" class="w-4 h-4 transition-transform duration-300" id="languageChevron"></i>
+                    </button>
+                    
+                    <div id="languageDropdown" class="hidden absolute right-0 mt-2 w-72 bg-white rounded-2xl shadow-2xl border border-gray-200 z-50 max-h-96 overflow-y-auto animate-fadeInUp">
+                        <div class="p-3">
+                            <div class="px-3 py-2 mb-2 border-b border-gray-200">
+                                <p class="text-xs font-semibold text-gray-500 uppercase tracking-wide">Select Language</p>
+                            </div>
+                            ${languages.map(lang => `
+                                <button onclick="selectLanguage('${lang.code}', '${lang.name}', '${lang.flag}')"
+                                        id="lang-${lang.code}"
+                                        class="w-full flex items-center space-x-3 px-4 py-3 rounded-xl hover:bg-gradient-to-r hover:from-purple-50 hover:to-pink-50 transition-all duration-200 text-left group ${currentLang === lang.code ? 'bg-gradient-to-r from-purple-50 to-pink-50 border-2 border-purple-200' : ''}">
+                                    <span class="text-2xl transform group-hover:scale-110 transition-transform duration-200">${lang.flag}</span>
+                                    <span class="text-sm font-medium text-gray-700 group-hover:text-purple-700 transition-colors">${lang.name}</span>
+                                    ${currentLang === lang.code ? '<i data-lucide="check" class="w-4 h-4 text-purple-600 ml-auto"></i>' : ''}
+                                </button>
+                            `).join('')}
+                        </div>
+                    </div>
+                </div>
+                <div id="google_translate_element" style="display: none;"></div>
+            `;
+        }
+
+        function toggleLanguageDropdown() {
+            const dropdown = document.getElementById('languageDropdown');
+            const chevron = document.getElementById('languageChevron');
+            const isHidden = dropdown.classList.contains('hidden');
+            
+            dropdown.classList.toggle('hidden');
+            
+            if (chevron) {
+                if (isHidden) {
+                    chevron.style.transform = 'rotate(180deg)';
+                } else {
+                    chevron.style.transform = 'rotate(0deg)';
+                }
+            }
+        }
+
+        async function selectLanguage(code, name, flag) {
+            try {
+                // Save language preference immediately
+                localStorage.setItem('selectedLanguage', code);
+                
+                // Update UI immediately for better UX
+                const flagEl = document.getElementById('currentLanguageFlag');
+                const nameEl = document.getElementById('currentLanguageName');
+                if (flagEl) flagEl.textContent = flag;
+                if (nameEl) nameEl.textContent = name;
+                
+                // Close dropdown
+                const dropdown = document.getElementById('languageDropdown');
+                if (dropdown) dropdown.classList.add('hidden');
+                
+                // Reset chevron
+                const chevron = document.getElementById('languageChevron');
+                if (chevron) {
+                    chevron.style.transform = 'rotate(0deg)';
+                }
+                
+                // Show loading state
+                const button = document.getElementById('languageButton');
+                if (button) {
+                    button.disabled = true;
+                    button.style.opacity = '0.7';
+                    button.innerHTML = `
+                        <span class="text-sm font-semibold">Changing...</span>
+                    `;
+                }
+                
+                // Map language codes to Google Translate codes
+                const langMap = {
+                    'en': 'en', 'es': 'es', 'fr': 'fr', 'de': 'de', 'it': 'it',
+                    'pt': 'pt', 'ru': 'ru', 'zh': 'zh-CN', 'ja': 'ja', 'ko': 'ko',
+                    'ar': 'ar', 'hi': 'hi', 'ta': 'ta', 'te': 'te', 'bn': 'bn',
+                    'ml': 'ml', 'mr': 'mr', 'gu': 'gu'
+                };
+                
+                const googleLangCode = langMap[code] || code;
+                
+                // Set Google Translate cookie (most reliable method)
+                document.cookie = `googtrans=/en/${googleLangCode}; path=/; max-age=31536000; SameSite=Lax`;
+                
+                // Try to use select element if available (for instant change without reload)
+                const selectElement = document.querySelector('.goog-te-combo');
+                if (selectElement && selectElement.options && selectElement.options.length > 0) {
+                    try {
+                        // Check if language exists in options
+                        const langExists = Array.from(selectElement.options).some(
+                            opt => opt.value === googleLangCode || opt.value === code
+                        );
+                        
+                        if (langExists) {
+                            selectElement.value = googleLangCode;
+                            const changeEvent = new Event('change', { bubbles: true });
+                            selectElement.dispatchEvent(changeEvent);
+                            
+                            // Wait a moment to see if translation applies
+                            await new Promise(resolve => setTimeout(resolve, 1000));
+                            
+                            // If translation didn't apply, reload page
+                            if (selectElement.value === googleLangCode) {
+                                // Translation applied, update UI
+                                if (button) {
+                                    button.disabled = false;
+                                    button.style.opacity = '1';
+                                    button.innerHTML = `
+                                        <span id="currentLanguageFlag" class="text-lg">${flag}</span>
+                                        <span id="currentLanguageName" class="text-sm font-semibold">${name}</span>
+                                        <i data-lucide="chevron-down" class="w-4 h-4 transition-transform duration-300" id="languageChevron"></i>
+                                    `;
+                                    lucide.createIcons();
+                                }
+                                showNotification('Language Changed', `Page language changed to ${name}`, 'success');
+                                return; // Success, no reload needed
+                            }
+                        }
+                    } catch (e) {
+                        console.warn('Select element method failed, using reload:', e);
+                    }
+                }
+                
+                // Reload page to apply translation (cookie method - always works)
+                window.location.reload();
+                
+            } catch (error) {
+                console.error('Error selecting language:', error);
+                
+                // Restore button
+                const button = document.getElementById('languageButton');
+                if (button) {
+                    button.disabled = false;
+                    button.style.opacity = '1';
+                    // Update with selected language
+                    button.innerHTML = `
+                        <span id="currentLanguageFlag" class="text-lg">${flag}</span>
+                        <span id="currentLanguageName" class="text-sm font-semibold">${name}</span>
+                        <i data-lucide="chevron-down" class="w-4 h-4 transition-transform duration-300" id="languageChevron"></i>
+                    `;
+                    lucide.createIcons();
+                }
+                
+                // Still try to reload with cookie
+                try {
+                    const langMap = {
+                        'en': 'en', 'es': 'es', 'fr': 'fr', 'de': 'de', 'it': 'it',
+                        'pt': 'pt', 'ru': 'ru', 'zh': 'zh-CN', 'ja': 'ja', 'ko': 'ko',
+                        'ar': 'ar', 'hi': 'hi', 'ta': 'ta', 'te': 'te', 'bn': 'bn',
+                        'ml': 'ml', 'mr': 'mr', 'gu': 'gu'
+                    };
+                    const googleLangCode = langMap[code] || code;
+                    document.cookie = `googtrans=/en/${googleLangCode}; path=/; max-age=31536000; SameSite=Lax`;
+                    window.location.reload();
+                } catch (e) {
+                    console.error('Failed to reload page:', e);
+                }
+            }
+        }
+
+        document.addEventListener('click', function(event) {
+            const dropdown = document.getElementById('languageDropdown');
+            const languageButton = document.getElementById('languageButton');
+            const chevron = document.getElementById('languageChevron');
+            
+            if (dropdown && !dropdown.contains(event.target) && 
+                event.target !== languageButton && 
+                !languageButton?.contains(event.target)) {
+                dropdown.classList.add('hidden');
+                if (chevron) {
+                    chevron.style.transform = 'rotate(0deg)';
+                }
+            }
+        });
+
+        // Hide Google Translate banner immediately and continuously
+        function continuouslyHideBanner() {
+            hideGoogleTranslateWidget();
+            
+            // Hide banner every 500ms to catch any that appear
+            setInterval(() => {
+                document.querySelectorAll('.goog-te-banner-frame, .skiptranslate, iframe[src*="translate.googleapis.com"]').forEach(function(el) {
+                    if (el.src && !el.src.includes('element.js')) {
+                        el.style.display = 'none';
+                        el.style.visibility = 'hidden';
+                        el.style.height = '0';
+                        el.style.width = '0';
+                        el.style.position = 'absolute';
+                        el.style.top = '-9999px';
+                    } else if (!el.src) {
+                        el.style.display = 'none';
+                        el.style.visibility = 'hidden';
+                    }
+                });
+                
+                // Fix body top position
+                if (document.body.style.top && document.body.style.top !== '0px') {
+                    document.body.style.top = '0px';
+                }
+            }, 500);
+        }
+        
+        if (document.readyState === 'loading') {
+            document.addEventListener('DOMContentLoaded', () => {
+                initTranslation();
+                continuouslyHideBanner();
+            });
+        } else {
+            initTranslation();
+            continuouslyHideBanner();
+        }
+        
+        // Also hide immediately
+        hideGoogleTranslateWidget();
+    </script>
+    <style>
+        html {
+            scroll-behavior: smooth;
+        }
+        
+        @keyframes rotate {
+            from { transform: rotate(0deg); }
+            to { transform: rotate(360deg); }
+        }
+        
+        @keyframes fadeInUp {
+            from { opacity: 0; transform: translateY(30px); }
+            to { opacity: 1; transform: translateY(0); }
+        }
+        
+        @keyframes pulse-glow {
+            0%, 100% { box-shadow: 0 0 20px rgba(147, 51, 234, 0.3); }
+            50% { box-shadow: 0 0 40px rgba(147, 51, 234, 0.6); }
+        }
+        
+        .symptom-wheel {
+            position: relative;
+            width: 800px;
+            height: 800px;
+            border-radius: 50%;
+            background: linear-gradient(135deg, #667eea 0%, #764ba2 100%);
+            box-shadow: 0 25px 50px rgba(0,0,0,0.15);
+            transition: transform 0.3s ease;
+            margin: 0 auto;
+            overflow: visible;
+        }
+        
+        .symptom-wheel:hover {
+            transform: scale(1.02);
+        }
+        
+        .symptom-category {
+            position: absolute;
+            width: 120px;
+            height: 120px;
+            border-radius: 50%;
+            background: white;
+            display: flex;
+            flex-direction: column;
+            align-items: center;
+            justify-content: center;
+            font-size: 11px;
+            font-weight: bold;
+            cursor: pointer;
+            transition: all 0.3s ease;
+            box-shadow: 0 8px 25px rgba(0,0,0,0.1);
+            text-align: center;
+            padding: 6px;
+            border: 3px solid transparent;
+            line-height: 1.2;
+            word-wrap: break-word;
+            overflow: hidden;
+        }
+        
+        .symptom-category:hover {
+            transform: scale(1.15);
+            box-shadow: 0 15px 35px rgba(0,0,0,0.2);
+            border-color: rgba(147, 51, 234, 0.3);
+        }
+        
+        .symptom-category.active {
+            background: linear-gradient(135deg, #f093fb 0%, #f5576c 100%);
+            color: white;
+            transform: scale(1.2);
+            border-color: white;
+            box-shadow: 0 20px 40px rgba(240, 147, 251, 0.4);
+        }
+        
+        .symptom-item {
+            padding: 12px 16px;
+            margin: 6px;
+            background: #f8fafc;
+            border: 2px solid #e2e8f0;
+            border-radius: 25px;
+            cursor: pointer;
+            transition: all 0.2s ease;
+            font-size: 14px;
+            font-weight: 500;
+        }
+        
+        .symptom-item:hover {
+            background: #f1f5f9;
+            border-color: #cbd5e1;
+            transform: translateX(8px);
+        }
+        
+        .symptom-item.selected {
+            background: linear-gradient(135deg, #667eea 0%, #764ba2 100%);
+            color: white;
+            border-color: transparent;
+            transform: scale(1.05);
+        }
+        
+        .prediction-card {
+            transition: all 0.3s ease;
+            border: 2px solid transparent;
+        }
+        
+        .prediction-card:hover {
+            transform: translateY(-5px);
+            box-shadow: 0 20px 40px rgba(0,0,0,0.1);
+        }
+        
+        .prediction-card.top-prediction {
+            border-color: #10b981;
+            background: linear-gradient(135deg, #ecfdf5 0%, #f0fdf4 100%);
+        }
+        
+        .animate-fadeInUp {
+            animation: fadeInUp 0.6s ease-out;
+        }
+        
+        .pulse-glow {
+            animation: pulse-glow 2s ease-in-out infinite;
+        }
+        
+        .glass-effect {
+            background: rgba(255, 255, 255, 0.95);
+            backdrop-filter: blur(10px);
+            border: 1px solid rgba(255, 255, 255, 0.2);
+        }
+        
+        .btn-gradient {
+            background: linear-gradient(135deg, #667eea 0%, #764ba2 100%);
+            transition: all 0.3s ease;
+        }
+        
+        .btn-gradient:hover {
+            transform: translateY(-2px);
+            box-shadow: 0 15px 30px rgba(147, 51, 234, 0.4);
+        }
+        
+        .text-gradient {
+            background: linear-gradient(135deg, #667eea 0%, #764ba2 100%);
+            -webkit-background-clip: text;
+            -webkit-text-fill-color: transparent;
+            background-clip: text;
+        }
+        
+        .feature-card {
+            transition: all 0.3s ease;
+        }
+        
+        .feature-card:hover {
+            transform: translateY(-5px);
+            box-shadow: 0 20px 40px rgba(0,0,0,0.1);
+        }
+        
+        .confidence-bar {
+            transition: width 1s ease-out;
+        }
+        
+        .explanation-item {
+            transition: all 0.2s ease;
+        }
+        
+        .explanation-item:hover {
+            background: #f8fafc;
+            transform: translateX(5px);
+        }
+        
+        /* Header Styles - Maximum priority to ensure visibility */
+        header,
+        body header,
+        body > header,
+        html body header,
+        header.bg-white,
+        header[class*="bg-"],
+        header[style*="background"] {
+            background-color: #ffffff !important;
+            background: #ffffff !important;
+            background-image: none !important;
+            backdrop-filter: none !important;
+            -webkit-backdrop-filter: none !important;
+            border-bottom: 2px solid #e5e7eb !important;
+            box-shadow: 0 4px 6px -1px rgba(0, 0, 0, 0.1), 0 2px 4px -1px rgba(0, 0, 0, 0.06) !important;
+            position: sticky !important;
+            top: 0 !important;
+            z-index: 9999 !important;
+        }
+        
+        /* Add white overlay to prevent any color bleeding */
+        header::before {
+            content: '' !important;
+            position: absolute !important;
+            top: 0 !important;
+            left: 0 !important;
+            right: 0 !important;
+            bottom: 0 !important;
+            background-color: #ffffff !important;
+            z-index: -1 !important;
+            pointer-events: none !important;
+        }
+        
+        /* Ensure header container and all children have proper backgrounds */
+        header > div,
+        header > div > div {
+            background-color: transparent !important;
+            position: relative !important;
+            z-index: 1 !important;
+        }
+        
+        /* Navigation links - maximum contrast and visibility */
+        header nav,
+        header nav a,
+        header nav a:link,
+        header nav a:visited,
+        header nav a:active {
+            color: #000000 !important; /* Pure black for maximum contrast */
+            font-weight: 700 !important; /* Bold for better visibility */
+            text-shadow: 0 1px 2px rgba(255, 255, 255, 0.8) !important;
+            background-color: transparent !important;
+            text-decoration: none !important;
+        }
+        
+        header nav a:hover {
+            color: #9333ea !important; /* Purple on hover */
+            background-color: transparent !important;
+        }
+        
+        /* Ensure all header text is dark and visible */
+        header h1,
+        header h1 *,
+        header p,
+        header p *,
+        header span,
+        header div {
+            color: #111827 !important;
+            background-color: transparent !important;
+        }
+        
+        /* Force all elements in header to be opaque */
+        header * {
+            opacity: 1 !important;
+        }
+        
+        /* Remove any pseudo-elements that might cause issues */
+        header::after {
+            display: none !important;
+        }
+        
+        /* Language Selector Styles */
+        #languageDropdown {
+            animation: slideDown 0.3s ease-out;
+        }
+        
+        @keyframes slideDown {
+            from {
+                opacity: 0;
+                transform: translateY(-10px);
+            }
+            to {
+                opacity: 1;
+                transform: translateY(0);
+            }
+        }
+        
+        #languageDropdown::-webkit-scrollbar {
+            width: 6px;
+        }
+        
+        #languageDropdown::-webkit-scrollbar-track {
+            background: #f1f1f1;
+            border-radius: 10px;
+        }
+        
+        #languageDropdown::-webkit-scrollbar-thumb {
+            background: #cbd5e1;
+            border-radius: 10px;
+        }
+        
+        #languageDropdown::-webkit-scrollbar-thumb:hover {
+            background: #94a3b8;
+        }
+        
+        #languageButton:disabled {
+            cursor: not-allowed;
+        }
+    </style>
+</head>
+<body class="bg-gradient-to-br from-gray-50 to-gray-100 min-h-screen">
+    <!-- Header -->
+    <header class="bg-white shadow-lg sticky top-0 z-40" style="background-color: #ffffff !important; background: #ffffff !important; background-image: none !important; backdrop-filter: none !important; -webkit-backdrop-filter: none !important; position: sticky !important; top: 0 !important; z-index: 9999 !important;">
+        <div class="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8">
+            <div class="flex justify-between items-center h-20">
+                <div class="flex items-center space-x-4">
+                    <div class="w-12 h-12 bg-gradient-to-r from-purple-600 to-pink-600 rounded-xl flex items-center justify-center pulse-glow">
+                        <i data-lucide="heart-pulse" class="w-7 h-7 text-white"></i>
+                    </div>
+                    <div>
+                        <h1 class="text-2xl font-bold text-gray-900">MediCheck</h1>
+                        <p class="text-sm text-gray-600">AI Health Assistant</p>
+                    </div>
+                </div>
+                
+                <nav class="hidden md:flex items-center space-x-8" style="position: relative; z-index: 10;">
+                    <a href="/" class="font-bold transition-colors duration-200" style="color: #000000 !important; font-weight: 700 !important; text-shadow: 0 1px 2px rgba(255, 255, 255, 0.8) !important;">Home</a>
+                    <a href="#features" onclick="scrollToSection('features'); return false;" class="font-bold transition-colors duration-200 cursor-pointer" style="color: #000000 !important; font-weight: 700 !important; text-shadow: 0 1px 2px rgba(255, 255, 255, 0.8) !important;">Features</a>
+                    <a href="#doctors" onclick="scrollToSection('doctors'); return false;" class="font-bold transition-colors duration-200 cursor-pointer" style="color: #000000 !important; font-weight: 700 !important; text-shadow: 0 1px 2px rgba(255, 255, 255, 0.8) !important;">Doctors</a>
+                    <a href="#about" onclick="scrollToSection('about'); return false;" class="font-bold transition-colors duration-200 cursor-pointer" style="color: #000000 !important; font-weight: 700 !important; text-shadow: 0 1px 2px rgba(255, 255, 255, 0.8) !important;">About</a>
+                </nav>
+                
+                <div class="flex items-center space-x-4">
+                    <!-- Language Selector -->
+                    <div id="languageSelector"></div>
+                    
+                    <div id="userInfo" class="hidden items-center space-x-3">
+                        <span id="userDisplay" class="text-gray-700 font-medium"></span>
+                        <button onclick="logout()" class="text-red-600 hover:text-red-700 font-medium transition">
+                            Logout
+                        </button>
+                    </div>
+                    <div id="authButtons" class="flex space-x-3">
+                        <button onclick="showLogin()" class="text-purple-600 hover:text-purple-700 font-medium px-4 py-2 border border-purple-600 rounded-lg hover:bg-purple-50 transition">
+                            Login
+                        </button>
+                        <button onclick="showRegister()" class="bg-purple-600 text-white px-6 py-2 rounded-lg font-medium hover:bg-purple-700 transition">
+                            Register
+                        </button>
+                    </div>
+                </div>
+            </div>
+        </div>
+    </header>
+
+    <!-- Main Content -->
+    <main class="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 py-12">
+        <!-- Welcome Section -->
+        <div id="welcomeSection" class="text-center mb-12">
+            <h2 class="text-4xl md:text-5xl font-bold mb-6">
+                <span class="text-gradient">How are you feeling today?</span>
+            </h2>
+            <p class="text-xl text-gray-600 max-w-3xl mx-auto leading-relaxed">
+                Select your symptoms from our interactive wheel and get instant AI-powered health analysis with multiple predictions
+            </p>
+        </div>
+
+        <!-- Login/Register Modal -->
+        <div id="authModal" class="fixed inset-0 bg-black bg-opacity-50 hidden flex items-center justify-center z-50">
+            <div class="glass-effect rounded-2xl p-8 max-w-md w-full mx-4 animate-fadeInUp">
+                <div class="flex justify-between items-center mb-8">
+                    <h2 id="authTitle" class="text-3xl font-bold text-gray-900">Welcome Back</h2>
+                    <button onclick="closeAuthModal()" class="text-gray-500 hover:text-gray-700 transition">
+                        <i data-lucide="x" class="w-6 h-6"></i>
+                    </button>
+                </div>
+                
+                <form id="authForm" onsubmit="handleAuth(event)" class="space-y-6">
+                    <div>
+                        <label class="block text-sm font-semibold text-gray-700 mb-2">Username</label>
+                        <input type="text" id="username" required 
+                               class="w-full px-4 py-3 border-2 border-gray-200 rounded-xl focus:outline-none focus:ring-2 focus:ring-purple-500 focus:border-transparent transition">
+                    </div>
+                    
+                    <div id="emailDiv">
+                        <label class="block text-sm font-semibold text-gray-700 mb-2">Email</label>
+                        <input type="email" id="email" required 
+                               class="w-full px-4 py-3 border-2 border-gray-200 rounded-xl focus:outline-none focus:ring-2 focus:ring-purple-500 focus:border-transparent transition">
+                    </div>
+                    
+                    <div>
+                        <label class="block text-sm font-semibold text-gray-700 mb-2">Password</label>
+                        <input type="password" id="password" required 
+                               class="w-full px-4 py-3 border-2 border-gray-200 rounded-xl focus:outline-none focus:ring-2 focus:ring-purple-500 focus:border-transparent transition">
+                    </div>
+                    
+                    <div id="userTypeDiv" class="hidden">
+                        <label class="block text-sm font-semibold text-gray-700 mb-2">Account Type</label>
+                        <select id="userType" class="w-full px-4 py-3 border-2 border-gray-200 rounded-xl focus:outline-none focus:ring-2 focus:ring-purple-500 focus:border-transparent transition">
+                            <option value="patient">Patient</option>
+                            <option value="doctor">Doctor</option>
+                        </select>
+                    </div>
+                    
+                    <button type="submit" class="w-full btn-gradient text-white py-4 rounded-xl font-semibold text-lg hover:shadow-lg transition">
+                        <span id="authButtonText">Sign In</span>
+                    </button>
+                </form>
+                
+                <div class="mt-6 text-center">
+                    <button onclick="toggleAuthMode()" class="text-purple-600 hover:text-purple-700 font-medium">
+                        <span id="authToggleText">Don't have an account? Sign up</span>
+                    </button>
+                </div>
+            </div>
+        </div>
+
+        <!-- Symptom Checker Section -->
+        <div id="symptomChecker" class="flex flex-col items-center space-y-12 mt-8">
+            <!-- Large Symptom Wheel -->
+            <div class="bg-white rounded-3xl shadow-2xl p-8 w-full max-w-5xl">
+                <h3 class="text-2xl font-bold text-gray-900 mb-8 text-center flex items-center justify-center">
+                    <i data-lucide="activity" class="w-7 h-7 mr-3 text-purple-600"></i>
+                    Select Your Symptoms
+                </h3>
+                
+                <div class="flex justify-center mb-8">
+                    <div class="symptom-wheel">
+                        <!-- Center icon -->
+                        <div class="absolute inset-0 flex items-center justify-center">
+                            <div class="text-white text-center">
+                                <i data-lucide="heart" class="w-20 h-20 mx-auto mb-4"></i>
+                                <p class="text-lg font-medium px-6">Click categories to select symptoms</p>
+                            </div>
+                        </div>
+                        
+                        <!-- Category buttons positioned in a perfect circle -->
+                        <div class="symptom-category" data-category="Skin & Hair" onclick="selectCategory('Skin & Hair')">
+                            🧴 Skin & Hair
+                        </div>
+                        <div class="symptom-category" data-category="Respiratory" onclick="selectCategory('Respiratory')">
+                            🫁 Respiratory
+                        </div>
+                        <div class="symptom-category" data-category="Fever & Infection" onclick="selectCategory('Fever & Infection')">
+                            🌡️ Fever
+                        </div>
+                        <div class="symptom-category" data-category="Gastrointestinal" onclick="selectCategory('Gastrointestinal')">
+                            🍽️ Digestive
+                        </div>
+                        <div class="symptom-category" data-category="Liver & Metabolic" onclick="selectCategory('Liver & Metabolic')">
+                            💊 Liver
+                        </div>
+                        <div class="symptom-category" data-category="Musculoskeletal" onclick="selectCategory('Musculoskeletal')">
+                            🦴 Bones
+                        </div>
+                        <div class="symptom-category" data-category="Neurological & Mental" onclick="selectCategory('Neurological & Mental')">
+                            🧠 Brain
+                        </div>
+                        <div class="symptom-category" data-category="Cardiovascular" onclick="selectCategory('Cardiovascular')">
+                            ❤️ Heart
+                        </div>
+                        <div class="symptom-category" data-category="Urinary & Reproductive" onclick="selectCategory('Urinary & Reproductive')">
+                            💧 Urinary
+                        </div>
+                        <div class="symptom-category" data-category="ENT" onclick="selectCategory('ENT')">
+                            👁️ ENT
+                        </div>
+                        <div class="symptom-category" data-category="Fatigue & General" onclick="selectCategory('Fatigue & General')">
+                            😴 Fatigue
+                        </div>
+                        <div class="symptom-category" data-category="Swelling & Fluid" onclick="selectCategory('Swelling & Fluid')">
+                            💧 Swelling
+                        </div>
+                    </div>
+                </div>
+                
+                <!-- Selected Symptoms -->
+                <div>
+                    <h4 class="font-bold text-gray-800 mb-4 text-lg">Selected Symptoms:</h4>
+                    <div id="selectedSymptoms" class="min-h-[80px] p-4 bg-gradient-to-r from-purple-50 to-pink-50 rounded-xl border-2 border-purple-100">
+                        <p class="text-gray-500 text-center">No symptoms selected</p>
+                    </div>
+                </div>
+                
+                <button onclick="analyzeSymptoms()" class="w-full btn-gradient text-white py-4 rounded-xl font-semibold text-lg hover:shadow-xl transition mt-6 flex items-center justify-center">
+                    <i data-lucide="search" class="w-6 h-6 mr-2"></i>
+                    Analyze Symptoms
+                </button>
+            </div>
+        </div>
+
+        <!-- Results Section Below -->
+        <div class="grid grid-cols-1 lg:grid-cols-2 gap-8 mt-12">
+            <!-- Multiple Prediction Results -->
+            <div id="predictionResults" class="bg-white rounded-3xl shadow-2xl p-8 hidden feature-card">
+                <h3 class="text-2xl font-bold text-gray-900 mb-6 flex items-center">
+                    <i data-lucide="brain" class="w-7 h-7 mr-3 text-purple-600"></i>
+                    AI Analysis Results
+                </h3>
+                
+                <div id="predictionsContainer" class="space-y-6">
+                    <!-- Multiple predictions will be populated here -->
+                </div>
+                
+                <!-- Satisfaction Feedback -->
+                <div id="satisfactionSection" class="mt-8 p-6 bg-gray-50 rounded-xl hidden">
+                    <h4 class="font-bold text-gray-900 mb-4">Are you satisfied with this prediction?</h4>
+                    <div class="flex space-x-4">
+                        <button onclick="submitSatisfaction(true)" class="flex-1 bg-green-500 text-white py-3 rounded-xl font-semibold hover:bg-green-600 transition">
+                            <i data-lucide="check-circle" class="w-5 h-5 inline mr-2"></i>
+                            Yes, it's helpful
+                        </button>
+                        <button onclick="submitSatisfaction(false)" class="flex-1 bg-red-500 text-white py-3 rounded-xl font-semibold hover:bg-red-600 transition">
+                            <i data-lucide="x-circle" class="w-5 h-5 inline mr-2"></i>
+                            Not satisfactory
+                        </button>
+                    </div>
+                </div>
+            </div>
+            
+            <!-- Doctor Consultation -->
+            <div id="doctorConsultation" class="bg-white rounded-3xl shadow-2xl p-8 hidden feature-card">
+                <h3 class="text-2xl font-bold text-gray-900 mb-6 flex items-center">
+                    <i data-lucide="users" class="w-7 h-7 mr-3 text-purple-600"></i>
+                    Consult a Doctor
+                </h3>
+                
+                <div id="doctorsContent" class="space-y-4">
+                    <!-- Doctors will be populated here -->
+                </div>
+            </div>
+        </div>
+
+        <!-- Features Section -->
+        <section id="features" class="mt-20 py-16">
+            <div class="text-center mb-12">
+                <h2 class="text-4xl md:text-5xl font-bold mb-6">
+                    <span class="text-gradient">Revolutionary Features</span>
+                </h2>
+                <p class="text-xl text-gray-600 max-w-3xl mx-auto">
+                    Cutting-edge technology meets compassionate healthcare
+                </p>
+            </div>
+            
+            <div class="grid md:grid-cols-2 lg:grid-cols-3 gap-8">
+                <div class="feature-card bg-white rounded-3xl shadow-xl p-8">
+                    <div class="w-16 h-16 bg-gradient-to-r from-purple-600 to-pink-600 rounded-xl flex items-center justify-center mb-6">
+                        <i data-lucide="brain" class="w-8 h-8 text-white"></i>
+                    </div>
+                    <h3 class="text-2xl font-bold mb-4 text-gray-900">AI-Powered Analysis</h3>
+                    <p class="text-gray-600 leading-relaxed">
+                        Advanced TF-IDF and Random Forest algorithms analyze your symptoms with medical-grade accuracy and provide multiple predictions with confidence scores.
+                    </p>
+                </div>
+                
+                <div class="feature-card bg-white rounded-3xl shadow-xl p-8">
+                    <div class="w-16 h-16 bg-gradient-to-r from-blue-600 to-cyan-600 rounded-xl flex items-center justify-center mb-6">
+                        <i data-lucide="activity" class="w-8 h-8 text-white"></i>
+                    </div>
+                    <h3 class="text-2xl font-bold mb-4 text-gray-900">Interactive Symptom Wheel</h3>
+                    <p class="text-gray-600 leading-relaxed">
+                        Intuitive circular interface with categorized symptoms for easy and accurate selection. Visual feedback makes symptom selection effortless.
+                    </p>
+                </div>
+                
+                <div class="feature-card bg-white rounded-3xl shadow-xl p-8">
+                    <div class="w-16 h-16 bg-gradient-to-r from-green-600 to-emerald-600 rounded-xl flex items-center justify-center mb-6">
+                        <i data-lucide="users" class="w-8 h-8 text-white"></i>
+                    </div>
+                    <h3 class="text-2xl font-bold mb-4 text-gray-900">Doctor Consultation</h3>
+                    <p class="text-gray-600 leading-relaxed">
+                        Connect with qualified healthcare professionals. Browse doctor profiles, ratings, and book consultations directly from the platform.
+                    </p>
+                </div>
+                
+                <div class="feature-card bg-white rounded-3xl shadow-xl p-8">
+                    <div class="w-16 h-16 bg-gradient-to-r from-orange-600 to-red-600 rounded-xl flex items-center justify-center mb-6">
+                        <i data-lucide="shield-check" class="w-8 h-8 text-white"></i>
+                    </div>
+                    <h3 class="text-2xl font-bold mb-4 text-gray-900">Secure & Private</h3>
+                    <p class="text-gray-600 leading-relaxed">
+                        Your health data is protected with secure authentication, password hashing, and encrypted sessions. Privacy is our priority.
+                    </p>
+                </div>
+                
+                <div class="feature-card bg-white rounded-3xl shadow-xl p-8">
+                    <div class="w-16 h-16 bg-gradient-to-r from-indigo-600 to-purple-600 rounded-xl flex items-center justify-center mb-6">
+                        <i data-lucide="history" class="w-8 h-8 text-white"></i>
+                    </div>
+                    <h3 class="text-2xl font-bold mb-4 text-gray-900">Consultation History</h3>
+                    <p class="text-gray-600 leading-relaxed">
+                        Track all your symptom analyses and predictions. Review past consultations and monitor your health over time.
+                    </p>
+                </div>
+                
+                <div class="feature-card bg-white rounded-3xl shadow-xl p-8">
+                    <div class="w-16 h-16 bg-gradient-to-r from-pink-600 to-rose-600 rounded-xl flex items-center justify-center mb-6">
+                        <i data-lucide="globe" class="w-8 h-8 text-white"></i>
+                    </div>
+                    <h3 class="text-2xl font-bold mb-4 text-gray-900">Multi-Language Support</h3>
+                    <p class="text-gray-600 leading-relaxed">
+                        Access the platform in multiple languages. Our translation feature makes healthcare accessible to everyone, regardless of language.
+                    </p>
+                </div>
+            </div>
+        </section>
+
+        <!-- Doctors Section -->
+        <section id="doctors" class="mt-20 py-16">
+            <div class="text-center mb-12">
+                <h2 class="text-4xl md:text-5xl font-bold mb-6">
+                    <span class="text-gradient">Our Expert Doctors</span>
+                </h2>
+                <p class="text-xl text-gray-600 max-w-3xl mx-auto">
+                    Connect with qualified healthcare professionals ready to help you
+                </p>
+            </div>
+            
+            <div id="doctorsSection" class="space-y-6">
+                <!-- Doctors will be loaded here -->
+                <div class="text-center text-gray-500 py-8">
+                    <i data-lucide="user-md" class="w-16 h-16 mx-auto mb-4 text-gray-300"></i>
+                    <p>Doctor profiles will appear here after you analyze symptoms</p>
+                </div>
+            </div>
+        </section>
+
+        <!-- About Section -->
+        <section id="about" class="mt-20 py-16 bg-white rounded-3xl shadow-2xl p-12">
+            <div class="max-w-4xl mx-auto">
+                <div class="text-center mb-12">
+                    <h2 class="text-4xl md:text-5xl font-bold mb-6">
+                        <span class="text-gradient">About MediCheck</span>
+                    </h2>
+                    <p class="text-xl text-gray-600">
+                        Your trusted AI-powered health assistant
+                    </p>
+                </div>
+                
+                <div class="space-y-8">
+                    <div class="bg-gradient-to-r from-purple-50 to-pink-50 rounded-2xl p-8">
+                        <h3 class="text-2xl font-bold text-gray-900 mb-4 flex items-center">
+                            <i data-lucide="heart-pulse" class="w-7 h-7 mr-3 text-purple-600"></i>
+                            Our Mission
+                        </h3>
+                        <p class="text-gray-700 leading-relaxed text-lg">
+                            MediCheck aims to make healthcare more accessible through AI-powered symptom analysis. We combine advanced machine learning with professional medical expertise to provide you with accurate health insights and connect you with qualified doctors.
+                        </p>
+                    </div>
+                    
+                    <div class="bg-gradient-to-r from-blue-50 to-cyan-50 rounded-2xl p-8">
+                        <h3 class="text-2xl font-bold text-gray-900 mb-4 flex items-center">
+                            <i data-lucide="brain" class="w-7 h-7 mr-3 text-blue-600"></i>
+                            How It Works
+                        </h3>
+                        <div class="space-y-4 text-gray-700">
+                            <div class="flex items-start">
+                                <div class="w-8 h-8 bg-blue-600 text-white rounded-full flex items-center justify-center font-bold mr-4 flex-shrink-0">1</div>
+                                <p class="leading-relaxed">Select your symptoms using our interactive symptom wheel with categorized options</p>
+                            </div>
+                            <div class="flex items-start">
+                                <div class="w-8 h-8 bg-blue-600 text-white rounded-full flex items-center justify-center font-bold mr-4 flex-shrink-0">2</div>
+                                <p class="leading-relaxed">Our AI analyzes your symptoms using TF-IDF vectorization and Random Forest classification</p>
+                            </div>
+                            <div class="flex items-start">
+                                <div class="w-8 h-8 bg-blue-600 text-white rounded-full flex items-center justify-center font-bold mr-4 flex-shrink-0">3</div>
+                                <p class="leading-relaxed">Receive multiple predictions with confidence scores and detailed explanations</p>
+                            </div>
+                            <div class="flex items-start">
+                                <div class="w-8 h-8 bg-blue-600 text-white rounded-full flex items-center justify-center font-bold mr-4 flex-shrink-0">4</div>
+                                <p class="leading-relaxed">Connect with qualified doctors for professional consultation and validation</p>
+                            </div>
+                        </div>
+                    </div>
+                    
+                    <div class="bg-gradient-to-r from-green-50 to-emerald-50 rounded-2xl p-8">
+                        <h3 class="text-2xl font-bold text-gray-900 mb-4 flex items-center">
+                            <i data-lucide="shield-alert" class="w-7 h-7 mr-3 text-green-600"></i>
+                            Important Disclaimer
+                        </h3>
+                        <p class="text-gray-700 leading-relaxed text-lg">
+                            <strong>MediCheck is for informational purposes only and is not a substitute for professional medical advice, diagnosis, or treatment.</strong> Always seek the advice of qualified healthcare providers with any questions you may have regarding a medical condition. Never disregard professional medical advice or delay in seeking it because of something you have read on this platform.
+                        </p>
+                    </div>
+                    
+                    <div class="bg-gradient-to-r from-purple-50 to-pink-50 rounded-2xl p-8">
+                        <h3 class="text-2xl font-bold text-gray-900 mb-4 flex items-center">
+                            <i data-lucide="code" class="w-7 h-7 mr-3 text-purple-600"></i>
+                            Technology Stack
+                        </h3>
+                        <div class="grid md:grid-cols-2 gap-4 text-gray-700">
+                            <div>
+                                <p class="font-semibold mb-2">Backend:</p>
+                                <ul class="list-disc list-inside space-y-1">
+                                    <li>Flask - Web Framework</li>
+                                    <li>SQLite - Database</li>
+                                    <li>scikit-learn - Machine Learning</li>
+                                    <li>bcrypt - Password Security</li>
+                                </ul>
+                            </div>
+                            <div>
+                                <p class="font-semibold mb-2">Frontend:</p>
+                                <ul class="list-disc list-inside space-y-1">
+                                    <li>HTML5 & CSS3</li>
+                                    <li>Tailwind CSS</li>
+                                    <li>JavaScript</li>
+                                    <li>Lucide Icons</li>
+                                </ul>
+                            </div>
+                        </div>
+                    </div>
+                </div>
+            </div>
+        </section>
+    </main>
+
+    <!-- Symptoms List Modal -->
+    <div id="symptomsModal" class="fixed inset-0 bg-black bg-opacity-50 hidden flex items-center justify-center z-50">
+        <div class="bg-white rounded-3xl p-8 max-w-4xl w-full mx-4 max-h-[80vh] overflow-y-auto animate-fadeInUp">
+            <div class="flex justify-between items-center mb-6">
+                <h3 id="categoryTitle" class="text-2xl font-bold text-gray-900">Select Symptoms</h3>
+                <button onclick="closeSymptomsModal()" class="text-gray-500 hover:text-gray-700 transition">
+                    <i data-lucide="x" class="w-6 h-6"></i>
+                </button>
+            </div>
+            
+            <div id="symptomsList" class="grid grid-cols-2 md:grid-cols-3 gap-4">
+                <!-- Symptoms will be populated here -->
+            </div>
+        </div>
+
+        <!-- Assigned Doctor Info -->
+        <div id="assignedDoctorInfo" class="hidden fixed top-24 right-8 z-40 animate-fadeInUp">
+            <!-- Content will be populated by JavaScript -->
+        </div>
+    </div>
+
+    <!-- Notification -->
+    <div id="notification" class="fixed top-24 right-8 hidden z-50 animate-fadeInUp">
+        <div class="bg-white rounded-xl shadow-2xl p-6 border-l-4 max-w-sm">
+            <div class="flex items-start">
+                <div id="notificationIcon"></div>
+                <div class="ml-4">
+                    <h4 id="notificationTitle" class="font-bold text-gray-900"></h4>
+                    <p id="notificationMessage" class="text-gray-600 text-sm mt-1"></p>
+                </div>
+            </div>
+        </div>
+    </div>
+
+    <script>
+        let currentUser = null;
+        let selectedSymptoms = [];
+        let symptomsData = {};
+        let currentCategory = null;
+        let currentConsultationId = null;
+
+        // Function to enforce header white background - Maximum priority
+        function enforceHeaderBackground() {
+            const header = document.querySelector('header');
+            if (header) {
+                // Force white background with maximum priority
+                header.style.setProperty('background-color', '#ffffff', 'important');
+                header.style.setProperty('background', '#ffffff', 'important');
+                header.style.setProperty('background-image', 'none', 'important');
+                header.style.setProperty('backdrop-filter', 'none', 'important');
+                header.style.setProperty('-webkit-backdrop-filter', 'none', 'important');
+                header.style.setProperty('position', 'sticky', 'important');
+                header.style.setProperty('top', '0', 'important');
+                header.style.setProperty('z-index', '9999', 'important');
+                
+                // Ensure navigation links are pure black for maximum visibility
+                const navLinks = header.querySelectorAll('nav a');
+                navLinks.forEach(link => {
+                    link.style.setProperty('color', '#000000', 'important');
+                    link.style.setProperty('font-weight', '700', 'important');
+                    link.style.setProperty('text-shadow', '0 1px 2px rgba(255, 255, 255, 0.8)', 'important');
+                });
+                
+                // Ensure all text in header is dark
+                const allText = header.querySelectorAll('h1, p, span, div');
+                allText.forEach(el => {
+                    if (el.tagName !== 'BUTTON' && !el.closest('button')) {
+                        el.style.setProperty('color', '#111827', 'important');
+                    }
+                });
+            }
+        }
+        
+        // Continuously enforce header background (runs every 100ms)
+        function continuouslyEnforceHeader() {
+            enforceHeaderBackground();
+            setInterval(enforceHeaderBackground, 100);
+        }
+        
+        // Initialize
+        document.addEventListener('DOMContentLoaded', function() {
+            lucide.createIcons();
+            loadSymptoms();
+            checkAuthStatus();
+            positionSymptomCategories();
+            loadDoctorsForSection();
+            
+            // Enforce header background immediately and continuously
+            enforceHeaderBackground();
+            continuouslyEnforceHeader();
+            
+            // Also enforce on scroll
+            window.addEventListener('scroll', enforceHeaderBackground);
+            
+            // Initialize language selector
+            const languageSelector = document.getElementById('languageSelector');
+            if (languageSelector) {
+                // Get current language and update selector
+                const currentLang = getSavedLanguage();
+                languageSelector.innerHTML = createLanguageSelector();
+                lucide.createIcons();
+                
+                // Update button to show current language
+                const flagEl = document.getElementById('currentLanguageFlag');
+                const nameEl = document.getElementById('currentLanguageName');
+                if (flagEl && nameEl) {
+                    const languages = [
+                        { code: 'en', name: 'English', flag: '🇬🇧' },
+                        { code: 'es', name: 'Español', flag: '🇪🇸' },
+                        { code: 'fr', name: 'Français', flag: '🇫🇷' },
+                        { code: 'de', name: 'Deutsch', flag: '🇩🇪' },
+                        { code: 'it', name: 'Italiano', flag: '🇮🇹' },
+                        { code: 'pt', name: 'Português', flag: '🇵🇹' },
+                        { code: 'ru', name: 'Русский', flag: '🇷🇺' },
+                        { code: 'zh', name: '中文', flag: '🇨🇳' },
+                        { code: 'ja', name: '日本語', flag: '🇯🇵' },
+                        { code: 'ko', name: '한국어', flag: '🇰🇷' },
+                        { code: 'ar', name: 'العربية', flag: '🇸🇦' },
+                        { code: 'hi', name: 'हिन्दी', flag: '🇮🇳' },
+                        { code: 'mr', name: 'मराठी', flag: '🇮🇳' },
+                        { code: 'gu', name: 'ગુજરાતી', flag: '🇮🇳' },
+                        { code: 'bn', name: 'বাংলা', flag: '🇮🇳' },
+                        { code: 'ta', name: 'தமிழ்', flag: '🇮🇳' },
+                        { code: 'te', name: 'తెలుగు', flag: '🇮🇳' },
+                        { code: 'ml', name: 'മലയാളം', flag: '🇮🇳' }
+                    ];
+                    const langData = languages.find(l => l.code === currentLang) || languages[0];
+                    flagEl.textContent = langData.flag;
+                    nameEl.textContent = langData.name;
+                }
+                
+                // Re-initialize icons after a short delay to ensure they're rendered
+                setTimeout(() => {
+                    lucide.createIcons();
+                }, 100);
+            }
+        });
+        
+        // Also enforce immediately if DOM is already loaded
+        if (document.readyState === 'complete' || document.readyState === 'interactive') {
+            enforceHeaderBackground();
+            continuouslyEnforceHeader();
+        }
+
+        // Smooth scroll to section
+        function scrollToSection(sectionId) {
+            const section = document.getElementById(sectionId);
+            if (section) {
+                const headerOffset = 100; // Account for sticky header
+                const elementPosition = section.getBoundingClientRect().top;
+                const offsetPosition = elementPosition + window.pageYOffset - headerOffset;
+
+                window.scrollTo({
+                    top: offsetPosition,
+                    behavior: 'smooth'
+                });
+            }
+        }
+
+        // Position symptom categories in a perfect circle
+        function positionSymptomCategories() {
+            const categories = document.querySelectorAll('.symptom-category');
+            const wheelSize = 800; // Wheel is 800px x 800px
+            const centerX = wheelSize / 2; // 400
+            const centerY = wheelSize / 2; // 400
+            const radius = 280; // Distance from center to button center
+            const buttonSize = 120; // Button is 120px x 120px
+            const offset = buttonSize / 2; // Half button size to center it
+            
+            // 12 categories evenly spaced (360 / 12 = 30 degrees apart)
+            // Start from top (-90 degrees in CSS coordinate system)
+            categories.forEach((category, index) => {
+                // Calculate angle: start from top (-90°), then add 30° for each button
+                const angle = (-90 + (index * 30)) * (Math.PI / 180); // Convert to radians
+                
+                // Calculate position
+                const x = centerX + radius * Math.cos(angle) - offset;
+                const y = centerY + radius * Math.sin(angle) - offset;
+                
+                // Set position (position: absolute is already in CSS)
+                category.style.top = y + 'px';
+                category.style.left = x + 'px';
+            });
+        }
+
+        function checkAuthStatus() {
+            const savedUser = localStorage.getItem('currentUser');
+            if (savedUser) {
+                currentUser = JSON.parse(savedUser);
+                updateUserInterface();
+            }
+        }
+
+        function updateUserInterface() {
+            const userInfo = document.getElementById('userInfo');
+            const authButtons = document.getElementById('authButtons');
+            const userDisplay = document.getElementById('userDisplay');
+            
+            if (currentUser) {
+                userInfo.classList.remove('hidden');
+                userInfo.classList.add('flex');
+                authButtons.classList.add('hidden');
+                userDisplay.textContent = currentUser.username;
+            } else {
+                userInfo.classList.add('hidden');
+                authButtons.classList.remove('hidden');
+            }
+        }
+
+        // Authentication functions
+        function showLogin() {
+            document.getElementById('authModal').classList.remove('hidden');
+            document.getElementById('authTitle').textContent = 'Welcome Back';
+            document.getElementById('authButtonText').textContent = 'Sign In';
+            document.getElementById('authToggleText').textContent = "Don't have an account? Sign up";
+            document.getElementById('userTypeDiv').classList.add('hidden');
+            document.getElementById('emailDiv').classList.remove('hidden');
+        }
+
+        function showRegister() {
+            document.getElementById('authModal').classList.remove('hidden');
+            document.getElementById('authTitle').textContent = 'Create Account';
+            document.getElementById('authButtonText').textContent = 'Sign Up';
+            document.getElementById('authToggleText').textContent = 'Already have an account? Sign in';
+            document.getElementById('userTypeDiv').classList.remove('hidden');
+            document.getElementById('emailDiv').classList.remove('hidden');
+        }
+
+        function closeAuthModal() {
+            document.getElementById('authModal').classList.add('hidden');
+            document.getElementById('authForm').reset();
+        }
+
+        function toggleAuthMode() {
+            const isLogin = document.getElementById('authTitle').textContent === 'Welcome Back';
+            if (isLogin) {
+                showRegister();
+            } else {
+                showLogin();
+            }
+        }
+
+        async function handleAuth(event) {
+            event.preventDefault();
+            const username = document.getElementById('username').value;
+            const email = document.getElementById('email').value;
+            const password = document.getElementById('password').value;
+            const userType = document.getElementById('userType')?.value || 'patient';
+            const isLogin = document.getElementById('authTitle').textContent === 'Welcome Back';
+
+            try {
+                const endpoint = isLogin ? '/api/login' : '/api/register';
+                const response = await fetch(`http://localhost:5002${endpoint}`, {
+                    method: 'POST',
+                    headers: {
+                        'Content-Type': 'application/json',
+                    },
+                    body: JSON.stringify({
+                        username,
+                        email,
+                        password,
+                        user_type: userType
+                    })
+                });
+
+                const data = await response.json();
+
+                if (response.ok) {
+                    currentUser = data;
+                    localStorage.setItem('currentUser', JSON.stringify(currentUser));
+                    closeAuthModal();
+                    updateUserInterface();
+                    showNotification(
+                        isLogin ? 'Login successful!' : 'Registration successful!',
+                        `Welcome ${currentUser.username}!`,
+                        'success'
+                    );
+                } else {
+                    showNotification('Authentication Failed', data.error || 'Please try again', 'error');
+                }
+            } catch (error) {
+                showNotification('Network Error', 'Please check your connection', 'error');
+            }
+        }
+
+        function logout() {
+            currentUser = null;
+            localStorage.removeItem('currentUser');
+            updateUserInterface();
+            showNotification('Logged Out', 'You have been successfully logged out', 'success');
+        }
+
+        // Symptom selection functions
+        async function loadSymptoms() {
+            try {
+                const response = await fetch('http://localhost:5002/api/symptoms');
+                symptomsData = await response.json();
+            } catch (error) {
+                console.error('Error loading symptoms:', error);
+            }
+        }
+
+        function selectCategory(category) {
+            currentCategory = category;
+            
+            // Update active state
+            document.querySelectorAll('.symptom-category').forEach(cat => {
+                cat.classList.remove('active');
+            });
+            event.target.classList.add('active');
+            
+            // Show symptoms modal
+            showSymptomsModal(category);
+        }
+
+        function showSymptomsModal(category) {
+            document.getElementById('categoryTitle').textContent = `${category} Symptoms`;
+            const symptomsList = document.getElementById('symptomsList');
+            symptomsList.innerHTML = '';
+            
+            if (symptomsData[category]) {
+                symptomsData[category].forEach(symptom => {
+                    const symptomElement = document.createElement('div');
+                    symptomElement.className = 'symptom-item';
+                    symptomElement.textContent = symptom.name;
+                    symptomElement.onclick = () => toggleSymptom(symptom.name);
+                    
+                    if (selectedSymptoms.includes(symptom.name)) {
+                        symptomElement.classList.add('selected');
+                    }
+                    
+                    symptomsList.appendChild(symptomElement);
+                });
+            }
+            
+            document.getElementById('symptomsModal').classList.remove('hidden');
+        }
+
+        function closeSymptomsModal() {
+            document.getElementById('symptomsModal').classList.add('hidden');
+        }
+
+        function toggleSymptom(symptomName) {
+            const index = selectedSymptoms.indexOf(symptomName);
+            if (index > -1) {
+                selectedSymptoms.splice(index, 1);
+            } else {
+                selectedSymptoms.push(symptomName);
+            }
+            updateSelectedSymptomsDisplay();
+            
+            // Update modal display
+            event.target.classList.toggle('selected');
+        }
+
+        function updateSelectedSymptomsDisplay() {
+            const container = document.getElementById('selectedSymptoms');
+            if (selectedSymptoms.length === 0) {
+                container.innerHTML = '<p class="text-gray-500 text-center">No symptoms selected</p>';
+            } else {
+                container.innerHTML = selectedSymptoms.map(symptom => 
+                    `<span class="symptom-item selected">${symptom}</span>`
+                ).join('');
+            }
+        }
+
+        async function analyzeSymptoms() {
+            if (selectedSymptoms.length === 0) {
+                showNotification('No Symptoms', 'Please select at least one symptom', 'error');
+                return;
+            }
+
+            if (!currentUser) {
+                showNotification('Login Required', 'Please login to analyze symptoms', 'error');
+                showLogin();
+                return;
+            }
+
+            try {
+                const response = await fetch('http://localhost:5002/api/predict', {
+                    method: 'POST',
+                    headers: {
+                        'Content-Type': 'application/json',
+                    },
+                    body: JSON.stringify({
+                        symptoms: selectedSymptoms,
+                        user_id: currentUser.id
+                    })
+                });
+
+                const data = await response.json();
+
+                if (response.ok) {
+                    currentConsultationId = data.consultation_id;
+                    showMultiplePredictions(data);
+                    loadDoctors();
+                } else {
+                    showNotification('Analysis Failed', data.error || 'Please try again', 'error');
+                }
+            } catch (error) {
+                showNotification('Network Error', 'Please check your connection', 'error');
+            }
+        }
+
+        function showMultiplePredictions(data) {
+            const resultsDiv = document.getElementById('predictionResults');
+            const containerDiv = document.getElementById('predictionsContainer');
+            const satisfactionDiv = document.getElementById('satisfactionSection');
+            
+            containerDiv.innerHTML = data.predictions.map((prediction, index) => {
+                const explanation = data.explanations[index];
+                const isTopPrediction = index === 0;
+                const confidenceColor = prediction.confidence > 0.8 ? 'green' : prediction.confidence > 0.6 ? 'yellow' : 'red';
+                
+                return `
+                    <div class="prediction-card ${isTopPrediction ? 'top-prediction' : 'bg-gray-50'} p-6 rounded-2xl">
+                        <div class="flex items-center justify-between mb-4">
+                            <div class="flex items-center">
+                                ${isTopPrediction ? '<div class="w-8 h-8 bg-green-500 rounded-full flex items-center justify-center text-white font-bold mr-3">1</div>' : ''}
+                                <h4 class="text-xl font-bold text-gray-900">${prediction.condition}</h4>
+                            </div>
+                            <span class="px-3 py-1 bg-${confidenceColor}-100 text-${confidenceColor}-800 rounded-full text-sm font-bold">
+                                ${prediction.confidence_percentage}
+                            </span>
+                        </div>
+                        
+                        ${isTopPrediction ? `
+                            <div class="mb-4">
+                                <div class="text-sm font-semibold text-gray-600 mb-2">Why this was predicted:</div>
+                                <div class="bg-white p-4 rounded-xl border border-green-200">
+                                    <p class="text-sm text-gray-700 mb-2">${explanation.primary_reason}</p>
+                                    <p class="text-sm text-green-700 font-medium">${explanation.key_indicators}</p>
+                                </div>
+                            </div>
+                        ` : ''}
+                        
+                        <div class="mb-4">
+                            <div class="text-sm font-semibold text-gray-600 mb-2">Confidence Level</div>
+                            <div class="w-full bg-gray-200 rounded-full h-3">
+                                <div class="bg-gradient-to-r from-purple-600 to-pink-600 h-3 rounded-full confidence-bar" 
+                                     style="width: ${prediction.confidence_percentage}"></div>
+                            </div>
+                        </div>
+                        
+                        <div class="text-sm text-gray-600">
+                            <strong>Matching symptoms:</strong> ${explanation.matching_symptoms.join(', ') || 'None'}
+                        </div>
+                        
+                        ${explanation.condition_info.description ? `
+                            <div class="mt-3 p-3 bg-blue-50 rounded-xl">
+                                <div class="text-sm font-medium text-blue-900 mb-1">About this condition:</div>
+                                <div class="text-xs text-blue-700">${explanation.condition_info.description}</div>
+                            </div>
+                        ` : ''}
+                    </div>
+                `;
+            }).join('');
+            
+            resultsDiv.classList.remove('hidden');
+            satisfactionDiv.classList.remove('hidden');
+            
+            // Animate confidence bars
+            setTimeout(() => {
+                document.querySelectorAll('.confidence-bar').forEach(bar => {
+                    bar.style.width = bar.style.width;
+                });
+            }, 100);
+            
+            lucide.createIcons();
+        }
+
+        async function loadDoctors() {
+            try {
+                const response = await fetch('http://localhost:5002/api/doctors');
+                const doctors = await response.json();
+                showDoctors(doctors);
+            } catch (error) {
+                console.error('Error loading doctors:', error);
+            }
+        }
+
+        async function loadDoctorsForSection() {
+            try {
+                const response = await fetch('http://localhost:5002/api/doctors');
+                const doctors = await response.json();
+                showDoctorsInSection(doctors);
+            } catch (error) {
+                console.error('Error loading doctors:', error);
+            }
+        }
+
+        function showDoctorsInSection(doctors) {
+            const doctorsSection = document.getElementById('doctorsSection');
+            if (!doctorsSection) return;
+            
+            if (doctors.length === 0) {
+                doctorsSection.innerHTML = `
+                    <div class="text-center text-gray-500 py-8">
+                        <i data-lucide="user-md" class="w-16 h-16 mx-auto mb-4 text-gray-300"></i>
+                        <p>No doctors available at the moment</p>
+                    </div>
+                `;
+                lucide.createIcons();
+                return;
+            }
+            
+            doctorsSection.innerHTML = doctors.map(doctor => `
+                <div class="bg-white rounded-3xl shadow-xl p-8 border-2 border-gray-100 hover:border-purple-200 hover:shadow-2xl transition-all">
+                    <div class="flex items-start justify-between">
+                        <div class="flex-1">
+                            <h4 class="text-2xl font-bold text-gray-900 mb-2">${doctor.name}</h4>
+                            <p class="text-purple-600 font-semibold text-lg mb-4">${doctor.specialization}</p>
+                            <p class="text-sm text-gray-600 mb-2 font-medium">${doctor.qualification || 'MBBS, MD'}</p>
+                            <div class="space-y-2 mt-4">
+                                <p class="text-sm text-gray-600 flex items-center">
+                                    <i data-lucide="briefcase" class="w-4 h-4 mr-2"></i>
+                                    ${doctor.experience_years} years of experience
+                                </p>
+                                <p class="text-sm text-gray-600 flex items-center">
+                                    <i data-lucide="building" class="w-4 h-4 mr-2"></i>
+                                    ${doctor.hospital}
+                                </p>
+                                <p class="text-sm text-gray-600 flex items-center">
+                                    <i data-lucide="star" class="w-4 h-4 mr-2 text-yellow-400 fill-current"></i>
+                                    ${doctor.rating} rating
+                                </p>
+                            </div>
+                        </div>
+                        <div class="text-right ml-6">
+                            <div class="text-3xl font-bold text-purple-600 mb-1">₹${doctor.consultation_fee}</div>
+                            <div class="text-sm text-gray-500 mb-4">Consultation Fee</div>
+                            ${currentUser ? `
+                                <button onclick="consultDoctorFromSection(${doctor.id})" class="w-full bg-purple-600 text-white py-3 rounded-xl font-semibold hover:bg-purple-700 transition">
+                                    Consult Now
+                                </button>
+                            ` : `
+                                <button onclick="showLogin()" class="w-full bg-purple-600 text-white py-3 rounded-xl font-semibold hover:bg-purple-700 transition">
+                                    Login to Consult
+                                </button>
+                            `}
+                        </div>
+                    </div>
+                </div>
+            `).join('');
+            
+            lucide.createIcons();
+        }
+
+        function consultDoctorFromSection(doctorId) {
+            if (!currentUser) {
+                showNotification('Login Required', 'Please login to consult with a doctor', 'error');
+                showLogin();
+                return;
+            }
+            
+            showNotification('Doctor Selected', 'Please analyze symptoms first to create a consultation', 'info');
+            scrollToSection('symptomChecker');
+        }
+
+        function showDoctors(doctors) {
+            const consultationDiv = document.getElementById('doctorConsultation');
+            const contentDiv = document.getElementById('doctorsContent');
+            
+            contentDiv.innerHTML = doctors.map(doctor => `
+                <div class="border-2 border-gray-100 rounded-2xl p-6 hover:border-purple-200 hover:shadow-lg transition-all">
+                    <div class="flex items-start justify-between">
+                        <div class="flex-1">
+                            <h4 class="text-xl font-bold text-gray-900 mb-2">${doctor.name}</h4>
+                            <p class="text-purple-600 font-semibold mb-4">${doctor.specialization}</p>
+                            <p class="text-sm text-gray-600 mb-2 font-medium">${doctor.credentials}</p>
+                            <div class="space-y-2">
+                                <p class="text-sm text-gray-600 flex items-center">
+                                    <i data-lucide="briefcase" class="w-4 h-4 mr-2"></i>
+                                    ${doctor.experience_years} years experience
+                                </p>
+                                <p class="text-sm text-gray-600 flex items-center">
+                                    <i data-lucide="building" class="w-4 h-4 mr-2"></i>
+                                    ${doctor.hospital}
+                                </p>
+                                <p class="text-sm text-gray-600 flex items-center">
+                                    <i data-lucide="star" class="w-4 h-4 mr-2 text-yellow-400 fill-current"></i>
+                                    ${doctor.rating} rating
+                                </p>
+                            </div>
+                        </div>
+                        <div class="text-right ml-6">
+                            <div class="text-2xl font-bold text-purple-600">₹${doctor.consultation_fee}</div>
+                            <div class="text-sm text-gray-500 mb-3">Consultation</div>
+                            <button onclick="consultDoctor(${doctor.id})" class="w-full bg-purple-600 text-white py-3 rounded-xl font-semibold hover:bg-purple-700 transition">
+                                Consult Now
+                            </button>
+                        </div>
+                    </div>
+                </div>
+            `).join('');
+            
+            consultationDiv.classList.remove('hidden');
+            lucide.createIcons();
+        }
+
+        function submitSatisfaction(isSatisfactory) {
+            if (!currentConsultationId) return;
+            
+            // Hide satisfaction section
+            document.getElementById('satisfactionSection').classList.add('hidden');
+            
+            if (isSatisfactory) {
+                showNotification('Thank You!', 'Your feedback helps us improve our AI', 'success');
+            } else {
+                // Show doctor consultation section
+                document.getElementById('doctorConsultation').classList.remove('hidden');
+                showNotification('Consult a Doctor', 'Connect with a qualified healthcare professional', 'info');
+            }
+            
+            // Submit feedback
+            fetch(`http://localhost:5002/api/consultation/${currentConsultationId}/feedback`, {
+                method: 'POST',
+                headers: {
+                    'Content-Type': 'application/json',
+                },
+                body: JSON.stringify({
+                    is_satisfactory: isSatisfactory,
+                    doctor_id: null
+                })
+            });
+        }
+
+        function consultDoctor(doctorId) {
+            if (!currentConsultationId) return;
+            
+            // Assign this specific doctor to the consultation
+            fetch(`http://localhost:5002/api/consultation/${currentConsultationId}/feedback`, {
+                method: 'POST',
+                headers: {
+                    'Content-Type': 'application/json',
+                },
+                body: JSON.stringify({
+                    is_satisfactory: false,
+                    doctor_id: doctorId  // User selects specific doctor
+                })
+            })
+            .then(response => response.json())
+            .then(data => {
+                showNotification('Doctor Assigned!', `Your consultation has been assigned to the selected doctor. They will review your symptoms and AI prediction.`, 'success');
+                
+                // Hide doctor selection and show confirmation
+                document.getElementById('doctorConsultation').classList.add('hidden');
+                
+                // Show assigned doctor info
+                const assignedDoctorDiv = document.getElementById('assignedDoctorInfo');
+                assignedDoctorDiv.classList.remove('hidden');
+                assignedDoctorDiv.innerHTML = `
+                    <div class="bg-green-50 border-2 border-green-200 rounded-2xl p-6">
+                        <h4 class="text-xl font-bold text-green-900 mb-3">✅ Consultation Assigned</h4>
+                        <p class="text-green-700 mb-4">Your symptoms and AI prediction have been sent to the selected doctor for review.</p>
+                        <div class="bg-white rounded-xl p-4 border border-green-100">
+                            <p class="text-sm font-medium text-gray-900 mb-2">What happens next:</p>
+                            <ul class="text-sm text-gray-700 space-y-1">
+                                <li>• The doctor will review your symptoms and AI prediction</li>
+                                <li>• They will validate if the prediction is correct</li>
+                                <li>• You'll receive the doctor's professional opinion</li>
+                                <li>• The AI model will learn from the doctor's feedback</li>
+                            </ul>
+                        </div>
+                        <button onclick="window.location.reload()" class="mt-4 w-full bg-green-600 text-white py-3 rounded-xl font-semibold hover:bg-green-700 transition">
+                            Done
+                        </button>
+                    </div>
+                `;
+            })
+            .catch(error => {
+                console.error('Error assigning doctor:', error);
+                showNotification('Error', 'Failed to assign doctor. Please try again.', 'error');
+            });
+        }
+
+        function showNotification(title, message, type) {
+            const notification = document.getElementById('notification');
+            const titleEl = document.getElementById('notificationTitle');
+            const messageEl = document.getElementById('notificationMessage');
+            const iconEl = document.getElementById('notificationIcon');
+            
+            titleEl.textContent = title;
+            messageEl.textContent = message;
+            
+            // Set icon and border color based on type
+            if (type === 'success') {
+                iconEl.innerHTML = '<i data-lucide="check-circle" class="w-6 h-6 text-green-600"></i>';
+                notification.firstElementChild.className = 'bg-white rounded-xl shadow-2xl p-6 border-l-4 border-green-500 max-w-sm';
+            } else if (type === 'info') {
+                iconEl.innerHTML = '<i data-lucide="info" class="w-6 h-6 text-blue-600"></i>';
+                notification.firstElementChild.className = 'bg-white rounded-xl shadow-2xl p-6 border-l-4 border-blue-500 max-w-sm';
+            } else {
+                iconEl.innerHTML = '<i data-lucide="alert-circle" class="w-6 h-6 text-red-600"></i>';
+                notification.firstElementChild.className = 'bg-white rounded-xl shadow-2xl p-6 border-l-4 border-red-500 max-w-sm';
+            }
+            
+            notification.classList.remove('hidden');
+            lucide.createIcons();
+            
+            setTimeout(() => {
+                notification.classList.add('hidden');
+            }, 4000);
+        }
+    </script>
+</body>
+</html>
